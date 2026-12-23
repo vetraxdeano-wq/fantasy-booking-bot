@@ -1,0 +1,330 @@
+require('dotenv').config();
+const {
+  Client, GatewayIntentBits, Events, ActionRowBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
+  SlashCommandBuilder, MessageFlags,
+} = require('discord.js');
+const { createClient } = require('@supabase/supabase-js');
+const espn = require('./espn');
+const { loadLogos } = require('./logos');
+const ui = require('./ui');
+
+const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY);
+const bot = new Client({ intents: [GatewayIntentBits.Guilds] });
+const EPHEMERAL = MessageFlags.Ephemeral;
+const HOUR = 3600e3, DAY = 24 * HOUR;
+const BOOKS = ['winamax_fr', 'unibet_fr', 'betclic_fr', 'pinnacle', 'williamhill', 'onexbet']; // 10 max = même coût
+const MARKETS = { B: 'player_goal_scorer_anytime', P: 'player_assists' };
+const slips = new Map(); // coupons en cours
+const pending = new Map(); // évite de payer deux fois si deux clics en même temps
+let creditsLeft = null;
+
+const check = ({ data, error }) => { if (error) throw new Error(error.message); return data; };
+const iso = t => new Date(t).toISOString();
+
+// ---------- Odds API ----------
+async function oddsApi(path, params = {}) {
+  const q = new URLSearchParams({ apiKey: process.env.ODDS_API_KEY, ...params });
+  const res = await fetch(`https://api.the-odds-api.com/v4/sports/${path}?${q}`);
+  if (!res.ok) throw new Error(`Odds API ${res.status}: ${await res.text()}`);
+  const left = res.headers.get('x-requests-remaining');
+  if (left !== null) creditsLeft = Number(left);
+  console.log(path, '| crédits restants :', left);
+  return res.json();
+}
+
+function extractOdds(ev) {
+  const odds = {};
+  const books = BOOKS.map(k => ev.bookmakers.find(b => b.key === k)).filter(Boolean);
+  const markets = key => books.flatMap(b => b.markets.filter(m => m.key === key));
+  for (const o of markets('h2h')[0]?.outcomes ?? []) {
+    odds[o.name === ev.home_team ? '1' : o.name === ev.away_team ? '2' : 'N'] = o.price;
+  }
+  const totals = markets('totals').find(m => m.outcomes.some(o => o.point === 2.5));
+  for (const o of totals?.outcomes ?? []) if (o.point === 2.5) odds[o.name === 'Over' ? 'O' : 'U'] = o.price;
+  return odds;
+}
+
+// Ne paie que si c'est utile : la liste des matchs (/events) est gratuite
+async function refreshOdds() {
+  const refreshed = [];
+  for (const league of Object.keys(ui.LEAGUES)) {
+    const now = Date.now();
+    const events = (await oddsApi(`${league}/events`))
+      .filter(e => new Date(e.commence_time) > now && new Date(e.commence_time) < now + 14 * DAY);
+    if (!events.length) continue;
+    const known = check(await db.from('matches').select('id, updated_at').eq('league', league));
+    const age = now - Math.max(0, ...known.map(m => new Date(m.updated_at).getTime()));
+    const soon = events.some(e => new Date(e.commence_time) < now + 3 * DAY);
+    const missing = events.some(e => !known.some(m => m.id === e.id));
+    if (!(soon && age > 20 * HOUR) && !(missing && age > 3 * DAY)) continue;
+
+    const data = await oddsApi(`${league}/odds`, {
+      bookmakers: BOOKS.join(','), markets: 'h2h,totals',
+      commenceTimeTo: iso(now + 14 * DAY).replace(/\.\d+Z$/, 'Z'),
+    });
+    const rows = data.filter(ev => new Date(ev.commence_time) > now)
+      .map(ev => ({
+        id: ev.id, league, home: ev.home_team, away: ev.away_team,
+        commence_at: ev.commence_time, odds: extractOdds(ev), updated_at: iso(now),
+      }))
+      .filter(r => Object.keys(r.odds).length);
+    if (rows.length) { check(await db.from('matches').upsert(rows)); refreshed.push(league); }
+  }
+  return refreshed;
+}
+
+// Un seul marché à la fois (1 crédit), gardé 48h pour tout le serveur
+async function playerOdds(m, type) {
+  const has = Object.keys(m.player_odds).some(p => p.startsWith(`${type}:`));
+  const age = Date.now() - new Date(m.player_fetch[type] ?? 0);
+  if (age < (has ? 48 : 6) * HOUR) return m;
+
+  const now = new Date();
+  const daysLeft = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate();
+  if (creditsLeft !== null && creditsLeft - 1 < daysLeft * 7) throw new Error('Quota du mois presque atteint : plus de nouvelles cotes joueurs.');
+  const data = await oddsApi(`${m.league}/events/${m.id}/odds`, { regions: 'us', markets: MARKETS[type] });
+  // Le bookmaker le plus complet seulement, pour éviter les joueurs en double
+  const best = data.bookmakers.flatMap(b => b.markets).filter(x => x.key === MARKETS[type])
+    .sort((x, y) => y.outcomes.length - x.outcomes.length)[0];
+  const odds = { ...m.player_odds };
+  for (const o of best?.outcomes ?? []) {
+    if (type === 'P' ? o.name !== 'Over' || o.point !== 0.5 : o.name !== 'Yes') continue;
+    if (o.description && !/no (goal)?scorer/i.test(o.description)) odds[`${type}:${o.description}`] = o.price;
+  }
+  const update = { player_odds: odds, player_fetch: { ...m.player_fetch, [type]: iso(now) } };
+  check(await db.from('matches').update(update).eq('id', m.id));
+  return { ...m, ...update };
+}
+
+// "Décisif" (but ou passe) n'existe pas dans l'API : cote estimée à partir des deux autres
+function decisive(odds) {
+  const names = type => Object.keys(odds).filter(p => p.startsWith(`${type}:`)).map(p => p.slice(2));
+  const out = {};
+  for (const name of names('B')) {
+    const passer = espn.findPlayer(names('P'), name);
+    if (!passer) continue;
+    const none = (1 - 1 / odds[`B:${name}`]) * (1 - 1 / odds[`P:${passer}`]);
+    out[`D:${name}`] = Math.max(1.01, Math.round(100 / (1 - none)) / 100);
+  }
+  return out;
+}
+
+// ---------- Résultats (ESPN, 0 crédit) ----------
+async function updateResults() {
+  const legs = check(await db.from('legs')
+    .select('pick, matches!inner(*), bets!inner(status)')
+    .eq('bets.status', 'pending')
+    .lt('matches.commence_at', iso(Date.now() - 2 * HOUR)));
+  const byMatch = new Map();
+  for (const l of legs) {
+    const entry = byMatch.get(l.matches.id) ?? { match: l.matches, picks: new Set() };
+    if (/^[BPD]:/.test(l.pick)) entry.picks.add(l.pick);
+    byMatch.set(l.matches.id, entry);
+  }
+  for (const { match, picks } of byMatch.values()) {
+    if (match.home_score !== null && [...picks].every(p => p in match.results)) continue;
+    try {
+      const slug = espn.SLUGS[match.league];
+      const day = iso(match.commence_at).slice(0, 10).replaceAll('-', '');
+      const board = await espn.get(`${slug}/scoreboard?dates=${day}`);
+      const found = espn.findEvent(board.events ?? [], match);
+      if (!found) { console.log('Match introuvable chez ESPN :', match.home, '-', match.away); continue; }
+      if (!found.e.status.type.completed) continue;
+      const update = { home_score: Number(found.home.score), away_score: Number(found.away.score) };
+      if (picks.size) {
+        const ev = espn.matchEvents(await espn.get(`${slug}/summary?event=${found.e.id}`));
+        if (ev.played.length) {
+          update.results = { ...match.results };
+          for (const pick of picks) update.results[pick] = espn.playerResult(ev, pick);
+        }
+      }
+      check(await db.from('matches').update(update).eq('id', match.id));
+    } catch (e) {
+      console.error(match.home, '-', match.away, e.message);
+    }
+  }
+  const done = check(await db.rpc('settle_bets'));
+  const channel = done.length && await bot.channels.fetch(process.env.CHANNEL_ID);
+  for (const b of done.filter(b => b.guild_id === channel?.guildId)) await channel.send(ui.result(b));
+}
+
+// ---------- Données des écrans ----------
+const getMatch = async id => check(await db.from('matches').select('*').eq('id', id).single());
+const upcoming = async league => check(await db.from('matches').select('*').eq('league', league)
+  .gt('commence_at', iso(Date.now())).lt('commence_at', iso(Date.now() + 14 * DAY))
+  .order('commence_at').limit(10));
+
+async function balanceView(i) {
+  const me = { guild_id: i.guildId, user_id: i.user.id };
+  check(await db.from('players').upsert(me, { ignoreDuplicates: true }));
+  return ui.balance(check(await db.from('players').select('balance').match(me).single()).balance);
+}
+const betsView = async i => ui.myBets(check(await db.from('bets')
+  .select('*, legs(pick, odds, matches(home, away))')
+  .match({ guild_id: i.guildId, user_id: i.user.id }).order('id', { ascending: false }).limit(5)));
+const topView = async i => ui.ranking(check(await db.from('players').select('*').eq('guild_id', i.guildId)
+  .order('balance', { ascending: false }).limit(10)));
+
+// ---------- Interactions ----------
+async function addPick(i, key, matchId, pick) {
+  const m = await getMatch(matchId);
+  const odds = m.odds[pick] ?? m.player_odds[pick];
+  const current = slips.get(key) ?? [];
+  const same = l => l.match_id === matchId && l.pick === pick;
+  // Recliquer retire ; un choix incompatible remplace l'ancien
+  const clash = l => l.match_id === matchId && (
+    [['1', 'N', '2'], ['O', 'U']].some(g => g.includes(l.pick) && g.includes(pick))
+    || (/^[BPD]:/.test(l.pick) && l.pick.slice(2) === pick.slice(2) && (l.pick[0] === 'D' || pick[0] === 'D')));
+  const removing = current.some(same);
+  const legs = current.filter(l => !same(l) && (removing || !clash(l)));
+  if (removing) { slips.set(key, legs); return i.editReply(ui.matchCard(m, legs)); }
+  if (!odds || new Date(m.commence_at) <= new Date()) return i.followUp({ content: 'Cote indisponible.', flags: EPHEMERAL });
+  if (legs.length >= 10) return i.followUp({ content: '10 sélections maximum.', flags: EPHEMERAL });
+  legs.push({ match_id: matchId, pick, odds, match: ui.title(m), label: ui.pickLabel(m, pick) });
+  slips.set(key, legs);
+  // Depuis la fiche on y reste pour enchaîner ; depuis une liste de joueurs on revient à la fiche
+  return i.editReply(ui.matchCard(m, legs));
+}
+
+async function bet(i, key, stake) {
+  const legs = slips.get(key) ?? [];
+  if (!legs.length) return i.editReply(ui.slip([]));
+  slips.delete(key); // évite le double pari sur double clic
+  const { data, error } = await db.rpc('place_bet', {
+    p_guild: i.guildId, p_user: i.user.id, p_stake: stake,
+    p_legs: legs.map(({ match_id, pick }) => ({ match_id, pick })),
+  });
+  if (error) {
+    slips.set(key, legs);
+    return i.followUp({ content: `⚠️ ${error.message}`, flags: EPHEMERAL });
+  }
+  const saved = check(await db.from('bets').select('total_odds').eq('id', data).single());
+  return i.editReply(ui.placed(data, stake, saved.total_odds));
+}
+
+async function handle(i) {
+  const key = `${i.guildId}:${i.user.id}`;
+  const count = () => slips.get(key)?.length ?? 0;
+
+  if (i.isChatInputCommand()) {
+    await i.deferReply({ flags: i.commandName === 'classement' ? undefined : EPHEMERAL });
+    const screens = {
+      paris: () => ui.menu(count()),
+      coupon: () => ui.slip(slips.get(key) ?? []),
+      mesparis: () => betsView(i),
+      solde: () => balanceView(i),
+      classement: () => topView(i),
+      credits: () => ({ content: creditsLeft === null ? 'Pas encore connu.' : `Crédits Odds API restants : **${creditsLeft}** / 500` }),
+    };
+    return i.editReply(await screens[i.commandName]());
+  }
+
+  if (i.isModalSubmit()) {
+    await i.deferUpdate();
+    const stake = Number(i.fields.getTextInputValue('amount').replace(',', '.'));
+    if (!(stake >= 1)) return i.followUp({ content: 'Mise invalide.', flags: EPHEMERAL });
+    return bet(i, key, stake);
+  }
+  if (!i.isButton() && !i.isStringSelectMenu()) return;
+  const [action, a, b] = i.customId.split(':');
+
+  if (action === 'custom') {
+    const input = new TextInputBuilder().setCustomId('amount').setLabel('Mise en jetons').setStyle(TextInputStyle.Short);
+    return i.showModal(new ModalBuilder().setCustomId('modal').setTitle('Ta mise')
+      .addComponents(new ActionRowBuilder().addComponents(input)));
+  }
+
+  // Dans sa fenêtre privée on remplace l'écran ; depuis le salon on en ouvre une
+  if (i.message.flags.has(EPHEMERAL)) await i.deferUpdate();
+  else await i.deferReply({ flags: EPHEMERAL });
+
+  if (action === 'home') return i.editReply(ui.menu(count()));
+  if (action === 'league') return i.editReply(ui.matchList(a, await upcoming(a), count()));
+  if (action === 'match') return i.editReply(ui.matchCard(await getMatch(i.values[0]), slips.get(key)));
+  if (action === 'card') return i.editReply(ui.matchCard(await getMatch(a), slips.get(key)));
+  if (action === 'coupon') return i.editReply(ui.slip(slips.get(key) ?? []));
+  if (action === 'bets') return i.editReply(await betsView(i));
+  if (action === 'balance') return i.editReply(await balanceView(i));
+  if (action === 'top') return i.editReply(await topView(i));
+  if (action === 'pick') return addPick(i, key, a, b);
+  if (action === 'player') return addPick(i, key, a, i.values[0]);
+  if (action === 'stake') return bet(i, key, Number(a));
+  if (action === 'clear') { slips.delete(key); return i.editReply(ui.slip([])); }
+  if (action === 'remove') {
+    slips.set(key, (slips.get(key) ?? []).filter(l => `${l.match_id}|${l.pick}` !== i.values[0]));
+    return i.editReply(ui.slip(slips.get(key)));
+  }
+  if (action === 'players') {
+    let m = await getMatch(a);
+    if (new Date(m.commence_at) <= new Date()) return i.editReply({ content: 'Le match a déjà commencé.', embeds: [], components: [] });
+    try {
+      // "Décisif" a besoin des deux listes. Une seule demande à la fois par match.
+      const load = async () => {
+        let fresh = await getMatch(a);
+        for (const type of b === 'D' ? ['B', 'P'] : [b]) fresh = await playerOdds(fresh, type);
+        return fresh;
+      };
+      const next = (pending.get(a) ?? Promise.resolve()).catch(() => {}).then(load);
+      pending.set(a, next);
+      m = await next;
+      m = { ...m, player_odds: { ...m.player_odds, ...decisive(m.player_odds) } };
+      if (b === 'D') check(await db.from('matches').update({ player_odds: m.player_odds }).eq('id', a));
+    } catch (e) {
+      console.error(e);
+      return i.followUp({ content: `⚠️ ${e.message.startsWith('Quota') ? e.message : 'Cotes joueurs indisponibles.'}`, flags: EPHEMERAL });
+    }
+    return i.editReply(ui.players(m, b, count()));
+  }
+}
+
+bot.on(Events.InteractionCreate, i => handle(i).catch(e => console.error(e)));
+
+// ---------- Tâches automatiques ----------
+const refreshLogos = async () => loadLogos(bot, check(await db.from('matches').select('league, commence_at')
+  .gt('commence_at', iso(Date.now())).lt('commence_at', iso(Date.now() + 14 * DAY))));
+
+let lastDay, running = false;
+async function tick() {
+  if (running) return;
+  running = true;
+  try {
+    const now = new Date();
+    const day = now.toLocaleDateString('fr-CA', { timeZone: 'Europe/Paris' });
+    const hour = Number(now.toLocaleString('en-GB', { timeZone: 'Europe/Paris', hour: '2-digit', hourCycle: 'h23' }));
+    if (hour >= 9 && lastDay !== day) {
+      lastDay = day;
+      const refreshed = await refreshOdds();
+      if (refreshed.length) {
+        await refreshLogos();
+        const channel = await bot.channels.fetch(process.env.CHANNEL_ID);
+        for (const league of refreshed) await channel.send(ui.matchList(league, await upcoming(league)));
+        await channel.send(ui.menu());
+      }
+    }
+    await updateResults(); // gratuit : vérifié toutes les 15 minutes
+  } catch (e) {
+    console.error(e);
+  } finally {
+    running = false;
+  }
+}
+
+async function start() {
+  const commands = [
+    ['paris', 'Ouvrir le menu des paris'], ['coupon', 'Ton coupon en cours'], ['mesparis', 'Tes derniers paris'],
+    ['solde', 'Tes jetons'], ['classement', 'Top 10 du serveur'], ['credits', 'Crédits API restants'],
+  ].map(([name, description]) => new SlashCommandBuilder().setName(name).setDescription(description));
+  const channel = await bot.channels.fetch(process.env.CHANNEL_ID);
+  await channel.guild.commands.set(commands);
+  await oddsApi('soccer_epl/events').catch(e => console.error(e.message)); // gratuit, donne le solde de crédits
+  await refreshLogos();
+  console.log(`Connecté : ${bot.user.tag}`);
+  await tick();
+  setInterval(tick, 15 * 60e3);
+}
+
+if (require.main === module) {
+  bot.once(Events.ClientReady, () => start().catch(console.error));
+  bot.login(process.env.DISCORD_TOKEN);
+}
+module.exports = { handle, updateResults, refreshOdds, bot };
