@@ -7,10 +7,10 @@ const { record: log } = require('./social');
 const TICKET = 10; // prix fixe : sinon on viserait le jackpot avec 1 €
 // [portes, portes sûres, gain à la sortie] de chaque étage
 const FLOORS = [
-  [3, 2, 1.3], [3, 2, 1.9], [3, 2, 2.8],
-  [2, 1, 5.5], [2, 1, 11], [2, 1, 22],
-  [3, 1, 65], [3, 1, 200], [3, 1, 600],
-  [4, 1, 2000],
+  [3, 2, 1.25], [3, 2, 1.8], [3, 2, 2.7],
+  [2, 1, 5.2], [2, 1, 10.5], [2, 1, 20],
+  [3, 1, 60], [3, 1, 180], [3, 1, 550],
+  [4, 1, 1800],
 ];
 const TOP = FLOORS.length;
 const games = new Map(); // parties en cours (perdues si le bot redémarre)
@@ -77,7 +77,7 @@ async function play({ i, db, key, cash, action, arg, btn, screen }) {
       const reveal = { floor: g.n, door, safe };
       if (!safe.has(door)) {
         await record(g);
-        await log(db, i, 'asc', TICKET, 0);
+        await log(db, i, 'asc', TICKET, 0, g.n >= 6); // déjà annoncé à partir de l'étage 7
         if (g.n >= 6) await shout(i, `💀 ${who} chute à l'étage ${g.n + 1} de l'Ascension avec **${money(prize(g.n))}** en poche.`);
         return await over('💀 Piégé !', `La porte ${door + 1} cachait le vide. Tu perds tout${g.n ? `, dont les ${money(prize(g.n))} en poche` : ''}.`,
           0x8b2942, { done: g.n, pot: g.pot, reveal, lost: true });
@@ -86,7 +86,7 @@ async function play({ i, db, key, cash, action, arg, btn, screen }) {
       await record(g);
       if (g.n === TOP) {
         const jackpot = Number(check(await db.rpc('ascension_summit', { p_guild: i.guildId, p_user: i.user.id, p_gain: prize(TOP) })));
-        await log(db, i, 'asc', TICKET, prize(TOP) + jackpot);
+        await log(db, i, 'asc', TICKET, prize(TOP) + jackpot, true);
         await shout(i, `# 👑 SOMMET ATTEINT 👑\n${who} a vaincu l'Ascension et rafle **${money(prize(TOP) + jackpot)}** !`);
         return await over('👑 TU ES AU SOMMET', `## +${money(prize(TOP) + jackpot)}\ndont ${money(jackpot)} de jackpot. Ton nom entre au panthéon.`,
           0xf2c14e, { done: TOP, pot: 0, reveal });
