@@ -1,9 +1,9 @@
 // Jeux du casino : Blackjack et machine à sous
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } = require('discord.js');
 const { money } = require('./ui');
+const braquage = require('./braquage');
 
-const STAKES = [1, 2, 5, 10, 25, 50];
-const maxStake = cash => Math.max(1, cash * 0.2); // 20 % du solde, au moins 1 €
+const STAKES = [1, 5, 10, 50]; // mises rapides, « Autre mise » pour le reste
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const btn = (id, label, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
 const screen = (title, text, rows, color = 0xe0355b) => ({
@@ -12,9 +12,9 @@ const screen = (title, text, rows, color = 0xe0355b) => ({
   components: rows.filter(r => r.length).map(r => new ActionRowBuilder().addComponents(r)),
 });
 const back = () => btn('casino', '↩️ Casino');
-const stakeRow = (prefix, cash) => STAKES.filter(s => s <= maxStake(cash) && s <= cash).slice(-5)
-  .map(s => btn(`${prefix}:${s}`, money(s), ButtonStyle.Primary));
-const valid = (s, cash) => STAKES.includes(s) && s <= maxStake(cash) && s <= cash;
+const stakeRow = (game, prefix, cash) => cash < 1 ? [] : [...STAKES.filter(s => s <= cash)
+  .map(s => btn(`${prefix}:${s}`, money(s), ButtonStyle.Primary)), btn(`${game}:other`, '✏️ Autre mise')];
+const valid = (s, cash) => s >= 1 && s <= cash;
 
 async function move(db, i, stake, payout) {
   const { data, error } = await db.rpc('casino_move',
@@ -42,7 +42,7 @@ const PAYTABLE = REEL.map(([s, , x]) => `${s}${s}${s} ×${x}`).join(' · ') + ' 
 function slotHome(key, cash) {
   const g = gauges.get(key) ?? { n: 0 };
   const rows = g.n === 9 ? [[btn('slot:free', '🎁 Tour gratuit', ButtonStyle.Success), back()]]
-    : [stakeRow('slot:spin', cash), [back()]];
+    : [stakeRow('slot', 'slot:spin', cash), [back()]];
   return screen('🎰 Gamble Slots', `${reels(['❔', '❔', '❔'])}\n${PAYTABLE}\n\nJauge ${bar(g.n)}\n`
     + `-# 9 tours payés = 1 tour gratuit (à ta plus petite mise de la série).\nSolde : **${money(cash)}**`, rows);
 }
@@ -132,7 +132,7 @@ async function blackjack(i, db, key, cash, move_, arg) {
   const stake = Number(arg);
   if (move_ !== 'start' || !valid(stake, cash)) {
     return i.editReply(screen('🃏 Blackjack', `Approche 21 sans dépasser. Blackjack payé 3 pour 2, le croupier s'arrête à 17.\nSolde : **${money(cash)}**`,
-      [stakeRow('bj:start', cash), [back()]]));
+      [stakeRow('bj', 'bj:start', cash), [back()]]));
   }
   games.set(key, {}); // réserve la place avant le débit
   try {
@@ -150,6 +150,7 @@ async function play(i, db, walletOf, game, action, arg) {
   const key = `${i.guildId}:${i.user.id}`;
   try {
     const { cash } = await walletOf(i);
+    if (game === 'heist') return await braquage.play({ i, db, key, cash, action, arg: String(arg), move, btn, screen, stakeRow, valid });
     if (game === 'bj') return await blackjack(i, db, key, cash, action, arg);
     if (action) return await spin(i, db, key, cash, action === 'free' ? 'free' : arg);
     return await i.editReply(slotHome(key, cash));
@@ -159,4 +160,6 @@ async function play(i, db, walletOf, game, action, arg) {
   }
 }
 
-module.exports = { play };
+const reset = key => { games.delete(key); gauges.delete(key); braquage.reset(key); };
+
+module.exports = { play, reset };
