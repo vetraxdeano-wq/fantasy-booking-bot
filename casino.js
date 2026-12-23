@@ -4,6 +4,8 @@ const { money } = require('./ui');
 const braquage = require('./braquage');
 const visuels = require('./visuels');
 const ascension = require('./ascension');
+const peche = require('./peche');
+const { record } = require('./social');
 
 const withImage = (view, buffer) => {
   view.files = [new AttachmentBuilder(buffer, { name: 'jeu.png' })];
@@ -72,6 +74,7 @@ async function spin(i, db, key, cash, choice) {
         visuels.slots(r.map((s, n) => n < k ? s : null), { gauge: g.n, banner: k === 2 && r[0] === r[1] ? 'ET LE DERNIER…' : 'ÇA TOURNE…' })));
       await sleep(k === 2 && r[0] === r[1] ? 1500 : 600);
     }
+    await record(db, i, 'slot', free ? 0 : stake, Math.round(stake * x * 100) / 100);
     const n = gauges.get(key).n;
     const next = n === 9 ? btn('slot:free', '🎁 Tour gratuit', ButtonStyle.Success)
       : valid(stake, balance) ? btn(`slot:spin:${stake}`, `🔁 Rejouer ${money(stake)}`, ButtonStyle.Success) : null;
@@ -122,6 +125,7 @@ async function finish(i, db, key, g) {
   else if (d > 21 || me > d) [x, text] = [2, 'Gagné'];
   else [x, text] = me === d ? [1, 'Égalité'] : [0, 'Perdu'];
   const balance = await move(db, i, 0, g.stake * x);
+  await record(db, i, 'bj', g.stake, g.stake * x);
   const base = g.base ?? g.stake;
   const again = valid(base, balance) ? [btn(`bj:start:${base}`, `🔁 Rejouer ${money(base)}`, ButtonStyle.Success)] : [];
   const net = g.stake * (x - 1);
@@ -174,7 +178,8 @@ async function play(i, db, walletOf, game, action, arg) {
   const key = `${i.guildId}:${i.user.id}`;
   try {
     const { cash } = await walletOf(i);
-    if (game === 'heist') return await braquage.play({ i, db, key, cash, action, arg: String(arg), move, btn, screen, stakeRow, valid });
+    if (game === 'fish') return await peche.play({ i, db, spot: action, btn, screen });
+    if (game === 'heist') return await braquage.play({ i, db, key, cash, action, arg: String(arg), move, record, btn, screen, stakeRow, valid });
     if (game === 'asc') return await ascension.play({ i, db, key, cash, action, arg: String(arg), btn, screen });
     if (game === 'bj') return await blackjack(i, db, key, cash, action, arg);
     if (action) return await spin(i, db, key, cash, action === 'free' ? 'free' : arg);
