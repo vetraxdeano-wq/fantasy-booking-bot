@@ -328,3 +328,6 @@ if (require.main === module) {
   bot.login(process.env.DISCORD_TOKEN);
 }
 module.exports = { handle, updateResults, refreshOdds, bot };
+
+require('http').createServer((req, res) => res.end('ok')).listen(process.env.PORT || 3000);
+bot.login(process.env.DISCORD_TOKEN);
