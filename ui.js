@@ -69,7 +69,7 @@ const dayTitle = d => {
 const hub = wallet => view(new EmbedBuilder().setColor(COLOR.life)
   .setDescription((wallet ? `## ${money(wallet.total)}\n${status(wallet.total)}, ${wallet.rank}ᵉ fortune du serveur\n\n` : '')
     + '⚽ **Paris sportifs** : mise sur les vrais matchs, seuls ou en combiné.\n🎰 **Casino** : L\'Ascension, Braquage, Blackjack et machine à sous.'),
-[row(button('sport', 'Paris sportifs', ButtonStyle.Primary, '⚽'), button('casino', 'Casino', ButtonStyle.Danger, '🎰')),
+[row(button('sport', 'Paris sportifs', ButtonStyle.Primary, '⚽'), button('casino', 'Casino', ButtonStyle.Danger, '🎰'), button('fish', 'Pêche du jour', ButtonStyle.Success, '🎣')),
   row(button('profile', 'Ma fortune', ButtonStyle.Secondary, '💰'), button('top', 'Classement', ButtonStyle.Secondary, '🏆'), tickets())], 'accueil');
 
 const casino = () => view(new EmbedBuilder().setColor(COLOR.casino).setTitle('🎰 Casino Gamble Life')
@@ -219,16 +219,31 @@ function myBets(open, done, draftCount = 0) {
     .setDescription(text || 'Aucun ticket joué pour le moment.'), [row(sport(), coupon(draftCount), home())]);
 }
 
+const GAMES = { paris: '⚽ Paris', slot: '🎰 Machine à sous', bj: '🃏 Blackjack', heist: '🏦 Braquage', asc: '🗼 Ascension' };
+const signed = n => `${n >= 0 ? '+' : ''}${money(n)}`;
+const percent = (w, l) => w + l ? Math.round(100 * w / (w + l)) : 0;
 const bar = pct => '▰'.repeat(Math.round(pct / 10)) + '▱'.repeat(10 - Math.round(pct / 10));
 // wallet : { cash, engaged, total, rank }
-function profile(user, wallet, bets) {
+function profile(user, wallet, bets, stats = []) {
   const done = bets.filter(b => b.status !== 'pending');
   // Un pari remboursé (cote 1) ne compte ni comme victoire ni comme défaite
   const counted = done.filter(b => b.status === 'lost' || Number(b.payout) > Number(b.stake));
   const won = counted.filter(b => b.status === 'won');
-  const rate = counted.length ? Math.round(100 * won.length / counted.length) : 0;
   const sum = (list, f) => list.reduce((t, b) => t + Number(f(b)), 0);
-  const net = sum(done, b => b.payout) - sum(done, b => b.stake);
+  // Une ligne par jeu. Les paris viennent des tickets, le reste de l'historique.
+  const lostBets = counted.filter(b => b.status === 'lost');
+  const rows = [{ game: 'paris', played: done.length, wins: won.length, losses: lostBets.length,
+    won: sum(won, b => b.payout - b.stake), lost: sum(lostBets, b => b.stake) },
+  ...stats].map(r => ({ ...r, played: Number(r.played), wins: Number(r.wins), losses: Number(r.losses), won: Number(r.won), lost: Number(r.lost) }));
+  const games = Object.keys(GAMES).map(id => rows.find(r => r.game === id && r.played)).filter(Boolean);
+  const all = k => games.reduce((t, r) => t + r[k], 0);
+  const rate = percent(all('wins'), all('losses'));
+  const perGame = games.map(r => ({ name: GAMES[r.game], inline: false,
+    value: `${plural(r.played, 'partie')} · ${percent(r.wins, r.losses)} % de réussite · **${signed(r.won - r.lost)}**\n-# Gagné ${money(r.won)} · Perdu ${money(r.lost)}` }));
+  const peche = rows.find(r => r.game === 'peche');
+  const transfer = rows.find(r => r.game === 'transfer');
+  const extras = [peche && `🎣 Pêche : ${money(peche.won)}`,
+    transfer && `💸 Reçu ${money(transfer.won)} · Donné ${money(transfer.lost)}`].filter(Boolean).join('\n');
   const combos = counted.filter(b => b.legs.length > 1);
   let streak = 0;
   for (const b of counted) { if (b.status !== counted[0].status) break; streak++; }
@@ -240,13 +255,16 @@ function profile(user, wallet, bets) {
     .setThumbnail(user.displayAvatarURL({ size: 256 }))
     .setDescription(`# ${money(wallet.total)}\n**${status(wallet.total)}**, ${wallet.rank}ᵉ du serveur\n`
       + `Disponible ${money(wallet.cash)}\nEn jeu ${money(wallet.engaged)} (${plural(open, 'ticket')})\n\n`
-      + `Réussite ${rate} %\n${bar(rate)}`)
+      + `Réussite ${rate} %\n${bar(rate)}${extras ? `\n\n${extras}` : ''}`)
     .addFields(
-      field('Bénéfice', `${net >= 0 ? '+' : ''}${money(net)}`),
-      field('Gagnés / perdus', `${won.length} / ${counted.length - won.length}`),
+      field('Bilan des jeux', signed(all('won') - all('lost'))),
+      field('Total gagné', money(all('won'))),
+      field('Total perdu', money(all('lost'))),
+      field('Paris gagnés / perdus', `${won.length} / ${lostBets.length}`),
       field('Combinés gagnés', `${combos.filter(b => b.status === 'won').length} / ${combos.length}`),
       field('Plus grosse cote', best ? fmt(best) : 'Aucune'),
       field('Série en cours', streak ? `${streak} ${counted[0].status === 'won' ? 'victoire' : 'défaite'}${streak > 1 ? 's' : ''}` : 'Aucune'),
+      ...perGame,
     ), [row(home(), tickets(), button('top', 'Classement', ButtonStyle.Secondary, '🏆'))]);
 }
 
