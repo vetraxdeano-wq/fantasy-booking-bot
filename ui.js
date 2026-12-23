@@ -12,10 +12,10 @@ const LEAGUES = {
 };
 // Une couleur par univers : la barre à gauche dit où on est
 const COLOR = { life: 0xf2c14e, sport: 0x2f6bff, casino: 0xe0355b, win: 0x2bb673, loss: 0x8b2942, night: 0x1b1033 };
-const money = n => `${Number(n).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} 🪙`;
+const money = n => `${Number(n).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} €`;
 // Le statut social, selon la fortune (seuils à ajuster selon la mise de départ)
-const STATUS = [[100000, '👑 Légende'], [20000, '🏰 Magnat'], [5000, '💎 High roller'], [1500, '🥂 Flambeur'],
-  [500, '🎲 Débrouillard'], [100, '🥫 Galérien'], [0, '🕳️ Fauché']];
+const STATUS = [[10000, '👑 Légende'], [5000, '🏰 Magnat'], [2000, '💎 High roller'], [750, '🥂 Flambeur'],
+  [250, '🎲 Débrouillard'], [50, '🥫 Galérien'], [0, '🕳️ Fauché']];
 const status = n => STATUS.find(([min]) => n >= min)?.[1] ?? STATUS.at(-1)[1];
 const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
 
@@ -68,14 +68,13 @@ const dayTitle = d => {
 // Accueil : la porte d'entrée. Sans wallet quand il est posté dans un salon.
 const hub = wallet => view(new EmbedBuilder().setColor(COLOR.life)
   .setDescription((wallet ? `## ${money(wallet.total)}\n${status(wallet.total)}, ${wallet.rank}ᵉ fortune du serveur\n\n` : '')
-    + '⚽ **Paris sportifs** : mise sur les vrais matchs, seuls ou en combiné.\n🎰 **Casino** : les jeux arrivent bientôt.'),
+    + '⚽ **Paris sportifs** : mise sur les vrais matchs, seuls ou en combiné.\n🎰 **Casino** : Blackjack et machine à sous.'),
 [row(button('sport', 'Paris sportifs', ButtonStyle.Primary, '⚽'), button('casino', 'Casino', ButtonStyle.Danger, '🎰')),
   row(button('profile', 'Ma fortune', ButtonStyle.Secondary, '💰'), button('top', 'Classement', ButtonStyle.Secondary, '🏆'), tickets())], 'accueil');
 
-const GAMES = [['🎰', 'Machine à sous'], ['🃏', 'Blackjack'], ['🎡', 'Roulette'], ['🚀', 'Crash']];
-const casino = () => view(new EmbedBuilder().setColor(COLOR.casino).setTitle('Les tables ouvrent bientôt')
-  .setDescription('Les jeux utiliseront la même bourse que tes paris. En attendant, fais grossir ta fortune sur les matchs.'),
-[row(...GAMES.map(([icon, name], n) => button(`game:${n}`, name, ButtonStyle.Secondary, icon).setDisabled(true))),
+const casino = () => view(new EmbedBuilder().setColor(COLOR.casino).setTitle('🎰 Casino Gamble Life')
+  .setDescription('Même bourse que tes paris. Mise maximale : 20 % de ton solde.'),
+[row(button('slot', 'Machine à sous', ButtonStyle.Danger, '🎰'), button('bj', 'Blackjack', ButtonStyle.Danger, '🃏')),
   row(button('sport', 'Paris sportifs', ButtonStyle.Primary, '⚽'), home())], 'casino');
 
 const rules = () => view(new EmbedBuilder().setColor(COLOR.sport).setTitle('Comment marchent les paris')
@@ -179,7 +178,7 @@ function slip(legs, balance) {
   const remove = new StringSelectMenuBuilder().setCustomId('remove').setPlaceholder('Retirer une sélection')
     .addOptions(legs.map(l => ({ label: l.label.slice(0, 100), value: `${l.match_id}|${l.pick}` })));
   return view(embed, [
-    row(...[10, 50, 100].map(s => button(`stake:${s}`, `Miser ${s} (gain ${fmt(s * total)})`, ButtonStyle.Success)),
+    row(...[5, 10, 25].map(s => button(`stake:${s}`, `Miser ${money(s)} (gain ${money(s * total)})`, ButtonStyle.Success)),
       button('custom', 'Autre mise', ButtonStyle.Primary, '✏️')),
     row(remove),
     row(button(`card:${legs.at(-1).match_id}`, 'Même match', ButtonStyle.Secondary, '➕'),
