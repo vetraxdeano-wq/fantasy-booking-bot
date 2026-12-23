@@ -1,7 +1,7 @@
 require('dotenv').config();
 const {
   Client, GatewayIntentBits, Events, ActionRowBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
-  SlashCommandBuilder, MessageFlags,
+  SlashCommandBuilder, MessageFlags, PermissionFlagsBits,
 } = require('discord.js');
 const { createClient } = require('@supabase/supabase-js');
 const espn = require('./espn');
@@ -26,6 +26,17 @@ async function getChannels() {
   return found.filter(Boolean);
 }
 const send = (channel, msg) => channel.send(msg).catch(e => console.error('Envoi impossible', channel.id, e.message));
+
+// Un seul post par salon et par jour, même après un redémarrage
+async function postOnce(channel, day, message) {
+  const key = { channel_id: channel.id, day };
+  const { error } = await db.from('daily_posts').insert(key);
+  if (error) {
+    if (error.code !== '23505') console.error('daily_posts', error.message); // 23505 = déjà posté
+    return;
+  }
+  if (!await send(channel, message)) await db.from('daily_posts').delete().match(key); // échec : on réessaiera
+}
 
 const check = ({ data, error }) => { if (error) throw new Error(error.message); return data; };
 const iso = t => new Date(t).toISOString();
@@ -59,7 +70,7 @@ async function refreshOdds() {
   for (const league of Object.keys(ui.LEAGUES)) {
     const now = Date.now();
     const events = (await oddsApi(`${league}/events`))
-      .filter(e => new Date(e.commence_time) > now && new Date(e.commence_time) < now + 14 * DAY);
+      .filter(e => new Date(e.commence_time) > now && new Date(e.commence_time) < now + 30 * DAY);
     if (!events.length) continue;
     const known = check(await db.from('matches').select('id, updated_at').eq('league', league));
     const age = now - Math.max(0, ...known.map(m => new Date(m.updated_at).getTime()));
@@ -69,7 +80,7 @@ async function refreshOdds() {
 
     const data = await oddsApi(`${league}/odds`, {
       bookmakers: BOOKS.join(','), markets: 'h2h,totals',
-      commenceTimeTo: iso(now + 14 * DAY).replace(/\.\d+Z$/, 'Z'),
+      commenceTimeTo: iso(now + 30 * DAY).replace(/\.\d+Z$/, 'Z'),
     });
     const rows = data.filter(ev => new Date(ev.commence_time) > now)
       .map(ev => ({
@@ -161,14 +172,26 @@ async function updateResults() {
 
 // ---------- Données des écrans ----------
 const getMatch = async id => check(await db.from('matches').select('*').eq('id', id).single());
-const upcoming = async league => check(await db.from('matches').select('*').eq('league', league)
-  .gt('commence_at', iso(Date.now())).lt('commence_at', iso(Date.now() + 14 * DAY))
-  .order('commence_at').limit(10));
+const parisDay = d => new Date(d).toLocaleDateString('fr-CA', { timeZone: 'Europe/Paris' });
+const nextMatches = async league => {
+  let q = db.from('matches').select('*').gt('commence_at', iso(Date.now())).order('commence_at').limit(100);
+  if (league) q = q.eq('league', league);
+  return check(await q);
+};
+// Les matchs d'un championnat pour sa prochaine journée
+const upcoming = async league => {
+  const all = await nextMatches(league);
+  return all.filter(m => parisDay(m.commence_at) === parisDay(all[0].commence_at));
+};
+const menuView = async count => ui.menu(await nextMatches(), count);
 
-async function balanceView(i) {
-  const me = { guild_id: i.guildId, user_id: i.user.id };
+async function profileView(i, user = i.user) {
+  const me = { guild_id: i.guildId, user_id: user.id };
   check(await db.from('players').upsert(me, { ignoreDuplicates: true }));
-  return ui.balance(check(await db.from('players').select('balance').match(me).single()).balance);
+  const { balance } = check(await db.from('players').select('balance').match(me).single());
+  const richer = check(await db.from('players').select('user_id').eq('guild_id', i.guildId).gt('balance', balance));
+  const bets = check(await db.from('bets').select('*, legs(match_id)').match(me).order('id', { ascending: false }));
+  return ui.profile(user, balance, richer.length + 1, bets);
 }
 const betsView = async i => ui.myBets(check(await db.from('bets')
   .select('*, legs(pick, odds, matches(home, away))')
@@ -218,14 +241,15 @@ async function handle(i) {
   const count = () => slips.get(key)?.length ?? 0;
 
   if (i.isChatInputCommand()) {
-    await i.deferReply({ flags: i.commandName === 'classement' ? undefined : EPHEMERAL });
+    await i.deferReply({ flags: ['classement', 'profil'].includes(i.commandName) ? undefined : EPHEMERAL });
     const screens = {
-      paris: () => ui.menu(count()),
-      coupon: () => ui.slip(slips.get(key) ?? []),
+      paris: () => menuView(count()),
+      ticket: () => ui.slip(slips.get(key) ?? []),
       mesparis: () => betsView(i),
-      solde: () => balanceView(i),
+      profil: () => profileView(i, i.options.getUser('joueur') ?? i.user),
       classement: () => topView(i),
-      credits: () => ({ content: creditsLeft === null ? 'Pas encore connu.' : `Crédits Odds API restants : **${creditsLeft}** / 500` }),
+      credits: () => ({ content: !i.memberPermissions?.has(PermissionFlagsBits.Administrator) ? '⛔ Réservé aux admins.'
+        : creditsLeft === null ? 'Pas encore connu.' : `Crédits Odds API restants : **${creditsLeft}** / 500` }),
     };
     return i.editReply(await screens[i.commandName]());
   }
@@ -249,13 +273,13 @@ async function handle(i) {
   if (i.message.flags.has(EPHEMERAL)) await i.deferUpdate();
   else await i.deferReply({ flags: EPHEMERAL });
 
-  if (action === 'home') return i.editReply(ui.menu(count()));
+  if (action === 'home') return i.editReply(await menuView(count()));
   if (action === 'league') return i.editReply(ui.matchList(a, await upcoming(a), count()));
   if (action === 'match') return i.editReply(ui.matchCard(await getMatch(i.values[0]), slips.get(key)));
   if (action === 'card') return i.editReply(ui.matchCard(await getMatch(a), slips.get(key)));
   if (action === 'coupon') return i.editReply(ui.slip(slips.get(key) ?? []));
   if (action === 'bets') return i.editReply(await betsView(i));
-  if (action === 'balance') return i.editReply(await balanceView(i));
+  if (action === 'profile' || action === 'balance') return i.editReply(await profileView(i));
   if (action === 'top') return i.editReply(await topView(i));
   if (action === 'pick') return addPick(i, key, a, b);
   if (action === 'player') return addPick(i, key, a, i.values[0]);
@@ -291,8 +315,7 @@ async function handle(i) {
 bot.on(Events.InteractionCreate, i => handle(i).catch(e => console.error(e)));
 
 // ---------- Tâches automatiques ----------
-const refreshLogos = async () => loadLogos(bot, check(await db.from('matches').select('league, commence_at')
-  .gt('commence_at', iso(Date.now())).lt('commence_at', iso(Date.now() + 14 * DAY))));
+const refreshLogos = () => loadLogos(bot).catch(e => console.error('Logos', e.message));
 
 let lastDay, running = false;
 async function tick() {
@@ -304,14 +327,10 @@ async function tick() {
     const hour = Number(now.toLocaleString('en-GB', { timeZone: 'Europe/Paris', hour: '2-digit', hourCycle: 'h23' }));
     if (hour >= 9 && lastDay !== day) {
       lastDay = day;
-      const refreshed = await refreshOdds();
-      if (refreshed.length) {
-        await refreshLogos();
-        for (const channel of await getChannels()) {
-          for (const league of refreshed) await send(channel, ui.matchList(league, await upcoming(league)));
-          await send(channel, ui.menu());
-        }
-      }
+      await refreshOdds();
+      await refreshLogos(); // ne télécharge que les logos manquants
+      const message = await menuView(0);
+      for (const channel of await getChannels()) await postOnce(channel, day, message);
     }
     await updateResults(); // gratuit : vérifié toutes les 15 minutes
   } catch (e) {
@@ -323,9 +342,14 @@ async function tick() {
 
 async function start() {
   const commands = [
-    ['paris', 'Ouvrir le menu des paris'], ['coupon', 'Ton coupon en cours'], ['mesparis', 'Tes derniers paris'],
-    ['solde', 'Tes jetons'], ['classement', 'Top 10 du serveur'], ['credits', 'Crédits API restants'],
-  ].map(([name, description]) => new SlashCommandBuilder().setName(name).setDescription(description));
+    ['paris', 'Ouvrir le menu des paris'], ['ticket', 'Ton ticket en cours'], ['mesparis', 'Tes derniers paris'],
+    ['profil', 'Solde et statistiques'], ['classement', 'Top 10 du serveur'], ['credits', 'Crédits API restants (admins)'],
+  ].map(([name, description]) => {
+    const command = new SlashCommandBuilder().setName(name).setDescription(description);
+    if (name === 'profil') command.addUserOption(o => o.setName('joueur').setDescription('Voir le profil d\'un autre joueur'));
+    if (name === 'credits') command.setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
+    return command;
+  });
   // Commandes installées sur tous les serveurs, y compris ceux rejoints plus tard
   const register = guild => guild.commands.set(commands).catch(e => console.error('Commandes', guild.name, e.message));
   bot.on(Events.GuildCreate, register);
