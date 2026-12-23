@@ -7,9 +7,9 @@ const { money } = require('./ui');
 GlobalFonts.registerFromPath(path.join(path.dirname(require.resolve('dejavu-fonts-ttf/package.json')), 'ttf', 'DejaVuSans-Bold.ttf'), 'GL');
 
 const RISKS = [0.15, 0.2, 0.25, 0.3, 0.35, 0.45, 0.55, 0.65, 0.75];
-// multiplicateur = 0,96 / chance d'arriver jusque-là : aucune stratégie n'est gagnante
+// multiplicateur = 0,90 / chance d'arriver jusque-là : aucune stratégie n'est gagnante
 let p = 1;
-const MULTS = RISKS.map(r => Math.floor(96 / (p *= 1 - r)) / 100);
+const MULTS = RISKS.map(r => Math.floor(90 / (p *= 1 - r)) / 100);
 const gain = (g, n) => Math.floor(g.stake * MULTS[n - 1] * 100) / 100;
 const games = new Map();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
