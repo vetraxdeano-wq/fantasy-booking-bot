@@ -5,13 +5,19 @@ const SLUGS = {
 };
 const SKIP = new Set(['fc', 'rc', 'aj', 'ac', 'as', 'cf', 'sc', 'ssc', 'us', 'stade', 'club', 'de', 'and', '1']);
 const clean = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-const ALIAS = { rennais: 'rennes', internazionale: 'inter', munchen: 'munich' };
-const tokens = s => clean(s).split(' ').filter(t => !SKIP.has(t)).map(t => ALIAS[t] ?? t);
+const ALIAS = { rennais: 'rennes', internazionale: 'inter', munchen: 'munich', cologne: 'koln', brestois: 'brest' };
+const tokens = s => clean(s).replace('inter milan', 'inter').split(' ').filter(t => !SKIP.has(t)).map(t => ALIAS[t] ?? t);
 
 function similarity(a, b) {
   const x = tokens(a), y = tokens(b);
   const common = x.filter(t => y.includes(t)).length;
   return common / Math.max(1, Math.min(x.length, y.length));
+}
+
+// Départage les noms voisins (Paris FC / Paris Saint-Germain)
+function closeness(a, b) {
+  const x = tokens(a), y = tokens(b);
+  return 2 * x.filter(t => y.includes(t)).length / Math.max(1, x.length + y.length);
 }
 
 // Retrouve le match ESPN : même horaire (à 2h près) et noms d'équipes proches
@@ -77,4 +83,4 @@ async function get(path) {
   return res.json();
 }
 
-module.exports = { similarity, SLUGS, findPlayer, findEvent, matchEvents, playerResult, get };
+module.exports = { similarity, closeness, SLUGS, findPlayer, findEvent, matchEvents, playerResult, get };
