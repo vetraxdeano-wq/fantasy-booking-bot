@@ -68,13 +68,13 @@ const dayTitle = d => {
 // Accueil : la porte d'entrée. Sans wallet quand il est posté dans un salon.
 const hub = wallet => view(new EmbedBuilder().setColor(COLOR.life)
   .setDescription((wallet ? `## ${money(wallet.total)}\n${status(wallet.total)}, ${wallet.rank}ᵉ fortune du serveur\n\n` : '')
-    + '⚽ **Paris sportifs** : mise sur les vrais matchs, seuls ou en combiné.\n🎰 **Casino** : Blackjack et machine à sous.'),
+    + '⚽ **Paris sportifs** : mise sur les vrais matchs, seuls ou en combiné.\n🎰 **Casino** : Braquage, Blackjack et machine à sous.'),
 [row(button('sport', 'Paris sportifs', ButtonStyle.Primary, '⚽'), button('casino', 'Casino', ButtonStyle.Danger, '🎰')),
   row(button('profile', 'Ma fortune', ButtonStyle.Secondary, '💰'), button('top', 'Classement', ButtonStyle.Secondary, '🏆'), tickets())], 'accueil');
 
 const casino = () => view(new EmbedBuilder().setColor(COLOR.casino).setTitle('🎰 Casino Gamble Life')
-  .setDescription('Même bourse que tes paris. Mise maximale : 20 % de ton solde.'),
-[row(button('slot', 'Machine à sous', ButtonStyle.Danger, '🎰'), button('bj', 'Blackjack', ButtonStyle.Danger, '🃏')),
+  .setDescription('Même bourse que tes paris. Mise ce que tu veux.'),
+[row(button('heist', 'Braquage', ButtonStyle.Danger, '🏦'), button('slot', 'Machine à sous', ButtonStyle.Danger, '🎰'), button('bj', 'Blackjack', ButtonStyle.Danger, '🃏')),
   row(button('sport', 'Paris sportifs', ButtonStyle.Primary, '⚽'), home())], 'casino');
 
 const rules = () => view(new EmbedBuilder().setColor(COLOR.sport).setTitle('Comment marchent les paris')
