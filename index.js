@@ -1,7 +1,7 @@
 require('dotenv').config();
 const {
   Client, GatewayIntentBits, Events, ActionRowBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
-  SlashCommandBuilder, MessageFlags, PermissionFlagsBits,
+  SlashCommandBuilder, MessageFlags, PermissionFlagsBits, ButtonBuilder, ButtonStyle,
 } = require('discord.js');
 const { createClient } = require('@supabase/supabase-js');
 const espn = require('./espn');
@@ -226,6 +226,35 @@ const slipView = async i => {
 const hubView = async i => ui.hub(await walletOf(i));
 const topView = async i => ui.ranking((await fortunes(i.guildId)).slice(0, 10));
 
+// ---------- Admin (tests) ----------
+const isAdmin = i => i.memberPermissions?.has(PermissionFlagsBits.Administrator);
+const text = content => ({ content, embeds: [], components: [], files: [], attachments: [] });
+
+async function give(i) {
+  if (!isAdmin(i)) return text('⛔ Réservé aux admins.');
+  const user = i.options.getUser('joueur') ?? i.user;
+  const amount = i.options.getNumber('montant');
+  await walletOf(i, user.id); // crée le joueur au besoin
+  const balance = check(await db.rpc('casino_move', { p_guild: i.guildId, p_user: user.id, p_stake: 0, p_payout: amount }));
+  return text(`✅ +${ui.money(amount)} pour <@${user.id}>. Solde : **${ui.money(balance)}**`);
+}
+
+function askReset(i) {
+  if (!isAdmin(i)) return text('⛔ Réservé aux admins.');
+  const user = i.options.getUser('joueur') ?? i.user;
+  const confirm = new ButtonBuilder().setCustomId(`reset:${user.id}`).setLabel('Confirmer le reset').setStyle(ButtonStyle.Danger);
+  return { ...text(`⚠️ Effacer **tous les tickets et stats** de <@${user.id}> et le remettre à 100 € ?`),
+    components: [new ActionRowBuilder().addComponents(confirm)] };
+}
+
+async function resetPlayer(i, userId) {
+  if (!isAdmin(i)) return text('⛔ Réservé aux admins.');
+  check(await db.rpc('reset_player', { p_guild: i.guildId, p_user: userId }));
+  slips.delete(`${i.guildId}:${userId}`);
+  casino.reset(`${i.guildId}:${userId}`);
+  return text(`✅ <@${userId}> repart de zéro avec 100 €.`);
+}
+
 // ---------- Interactions ----------
 async function addPick(i, key, matchId, pick) {
   const m = await getMatch(matchId);
@@ -278,6 +307,8 @@ async function handle(i) {
       mestickets: () => betsView(i),
       profil: () => profileView(i, i.options.getUser('joueur') ?? i.user),
       classement: () => topView(i),
+      give: () => give(i),
+      reset: () => askReset(i),
       credits: () => ({ content: !i.memberPermissions?.has(PermissionFlagsBits.Administrator) ? '⛔ Réservé aux admins.'
         : creditsLeft === null ? 'Pas encore connu.' : `Crédits Odds API restants : **${creditsLeft}** / 500` }),
     };
@@ -286,16 +317,22 @@ async function handle(i) {
 
   if (i.isModalSubmit()) {
     await i.deferUpdate();
-    const stake = Number(i.fields.getTextInputValue('amount').replace(',', '.'));
-    if (!(stake >= 1)) return i.followUp({ content: 'Mise invalide.', flags: EPHEMERAL });
+    const stake = Math.round(Number(i.fields.getTextInputValue('amount').replace(',', '.')) * 100) / 100;
+    if (!(stake >= 1 && Number.isFinite(stake))) return i.followUp({ content: 'Mise invalide.', flags: EPHEMERAL });
+    const [kind, game] = i.customId.split(':');
+    if (kind === 'cmodal') {
+      if (stake > (await walletOf(i)).cash) return i.followUp({ content: 'Solde insuffisant.', flags: EPHEMERAL });
+      return casino.play(i, db, walletOf, game, game === 'slot' ? 'spin' : 'start', stake);
+    }
     return bet(i, key, stake);
   }
   if (!i.isButton() && !i.isStringSelectMenu()) return;
   const [action, a, b] = i.customId.split(':');
 
-  if (action === 'custom') {
+  const casinoModal = ['bj', 'slot', 'heist'].includes(action) && a === 'other';
+  if (action === 'custom' || casinoModal) {
     const input = new TextInputBuilder().setCustomId('amount').setLabel('Mise en €').setStyle(TextInputStyle.Short);
-    return i.showModal(new ModalBuilder().setCustomId('modal').setTitle('Ta mise')
+    return i.showModal(new ModalBuilder().setCustomId(casinoModal ? `cmodal:${action}` : 'modal').setTitle('Ta mise')
       .addComponents(new ActionRowBuilder().addComponents(input)));
   }
 
@@ -303,10 +340,11 @@ async function handle(i) {
   if (i.message.flags.has(EPHEMERAL)) await i.deferUpdate();
   else await i.deferReply({ flags: EPHEMERAL });
 
+  if (action === 'reset') return i.editReply(await resetPlayer(i, a));
   if (action === 'home') return i.editReply(await hubView(i));
   if (action === 'sport') return i.editReply(await menuView(count()));
   if (action === 'casino') return i.editReply(ui.casino());
-  if (action === 'bj' || action === 'slot') return casino.play(i, db, walletOf, action, a, b);
+  if (['bj', 'slot', 'heist'].includes(action)) return casino.play(i, db, walletOf, action, a, b);
   if (action === 'help') return i.editReply(ui.rules());
   if (action === 'league') return i.editReply(ui.matchList(a, await upcoming(a), count()));
   if (action === 'match') return i.editReply(ui.matchCard(await getMatch(i.values[0]), slips.get(key)));
@@ -379,10 +417,13 @@ async function start() {
     ['menu', 'Accueil Gamble Life'], ['paris', 'Les matchs et les cotes'], ['casino', 'Les jeux du casino'],
     ['ticket', 'Ton ticket à valider'], ['mestickets', 'Tes tickets joués'], ['aide', 'Tickets et combinés, comment ça marche'],
     ['profil', 'Ta fortune et tes statistiques'], ['classement', 'Les 10 plus grosses fortunes'], ['credits', 'Crédits API restants (admins)'],
+    ['give', 'Ajouter de l\'argent (admins)'], ['reset', 'Remettre un joueur à zéro (admins)'],
   ].map(([name, description]) => {
     const command = new SlashCommandBuilder().setName(name).setDescription(description);
     if (name === 'profil') command.addUserOption(o => o.setName('joueur').setDescription('Voir le profil d\'un autre joueur'));
-    if (name === 'credits') command.setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
+    if (name === 'give') command.addNumberOption(o => o.setName('montant').setDescription('Montant en €').setRequired(true).setMinValue(1));
+    if (name === 'give' || name === 'reset') command.addUserOption(o => o.setName('joueur').setDescription('Toi par défaut'));
+    if (['credits', 'give', 'reset'].includes(name)) command.setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
     return command;
   });
   // Commandes installées sur tous les serveurs, y compris ceux rejoints plus tard
