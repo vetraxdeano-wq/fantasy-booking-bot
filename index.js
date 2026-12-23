@@ -185,19 +185,45 @@ const upcoming = async league => {
 };
 const menuView = async count => ui.menu(await nextMatches(), count);
 
-async function profileView(i, user = i.user) {
-  const me = { guild_id: i.guildId, user_id: user.id };
-  check(await db.from('players').upsert(me, { ignoreDuplicates: true }));
-  const { balance } = check(await db.from('players').select('balance').match(me).single());
-  const richer = check(await db.from('players').select('user_id').eq('guild_id', i.guildId).gt('balance', balance));
-  const bets = check(await db.from('bets').select('*, legs(match_id)').match(me).order('id', { ascending: false }));
-  return ui.profile(user, balance, richer.length + 1, bets);
+// Fortune = argent disponible + mises en jeu : parier ne fait pas reculer au classement
+async function fortunes(guildId) {
+  const players = check(await db.from('players').select('user_id, balance').eq('guild_id', guildId));
+  const open = check(await db.from('bets').select('user_id, stake').match({ guild_id: guildId, status: 'pending' }));
+  const engaged = new Map();
+  for (const b of open) engaged.set(b.user_id, (engaged.get(b.user_id) ?? 0) + Number(b.stake));
+  return players.map(p => ({
+    user_id: p.user_id, cash: Number(p.balance), engaged: engaged.get(p.user_id) ?? 0,
+    total: Number(p.balance) + (engaged.get(p.user_id) ?? 0),
+  })).sort((a, b) => b.total - a.total);
 }
-const betsView = async i => ui.myBets(check(await db.from('bets')
-  .select('*, legs(pick, odds, matches(home, away))')
-  .match({ guild_id: i.guildId, user_id: i.user.id }).order('id', { ascending: false }).limit(5)));
-const topView = async i => ui.ranking(check(await db.from('players').select('*').eq('guild_id', i.guildId)
-  .order('balance', { ascending: false }).limit(10)));
+
+// Crée le joueur s'il n'existe pas encore
+async function walletOf(i, userId = i.user.id) {
+  check(await db.from('players').upsert({ guild_id: i.guildId, user_id: userId }, { ignoreDuplicates: true }));
+  const all = await fortunes(i.guildId);
+  const mine = all.find(p => p.user_id === userId);
+  return { ...mine, rank: all.filter(p => p.total > mine.total).length + 1 };
+}
+
+async function profileView(i, user = i.user) {
+  const wallet = await walletOf(i, user.id);
+  const bets = check(await db.from('bets').select('*, legs(match_id)')
+    .match({ guild_id: i.guildId, user_id: user.id }).order('id', { ascending: false }));
+  return ui.profile(user, wallet, bets);
+}
+async function betsView(i) {
+  const query = () => db.from('bets').select('*, legs(pick, odds, matches(home, away))')
+    .match({ guild_id: i.guildId, user_id: i.user.id }).order('id', { ascending: false });
+  const open = check(await query().eq('status', 'pending'));
+  const done = check(await query().neq('status', 'pending').limit(5));
+  return ui.myBets(open, done, slips.get(`${i.guildId}:${i.user.id}`)?.length ?? 0);
+}
+const slipView = async i => {
+  const legs = slips.get(`${i.guildId}:${i.user.id}`) ?? [];
+  return ui.slip(legs, legs.length ? (await walletOf(i)).cash : undefined);
+};
+const hubView = async i => ui.hub(await walletOf(i));
+const topView = async i => ui.ranking((await fortunes(i.guildId)).slice(0, 10));
 
 // ---------- Interactions ----------
 async function addPick(i, key, matchId, pick) {
@@ -233,7 +259,7 @@ async function bet(i, key, stake) {
     return i.followUp({ content: `⚠️ ${error.message}`, flags: EPHEMERAL });
   }
   const saved = check(await db.from('bets').select('total_odds').eq('id', data).single());
-  return i.editReply(ui.placed(data, stake, saved.total_odds));
+  return i.editReply(ui.placed(data, stake, saved.total_odds, (await walletOf(i)).cash));
 }
 
 async function handle(i) {
@@ -243,9 +269,12 @@ async function handle(i) {
   if (i.isChatInputCommand()) {
     await i.deferReply({ flags: ['classement', 'profil'].includes(i.commandName) ? undefined : EPHEMERAL });
     const screens = {
+      menu: () => hubView(i),
+      casino: () => ui.casino(),
+      aide: () => ui.rules(),
       paris: () => menuView(count()),
-      ticket: () => ui.slip(slips.get(key) ?? []),
-      mesparis: () => betsView(i),
+      ticket: () => slipView(i),
+      mestickets: () => betsView(i),
       profil: () => profileView(i, i.options.getUser('joueur') ?? i.user),
       classement: () => topView(i),
       credits: () => ({ content: !i.memberPermissions?.has(PermissionFlagsBits.Administrator) ? '⛔ Réservé aux admins.'
@@ -273,11 +302,14 @@ async function handle(i) {
   if (i.message.flags.has(EPHEMERAL)) await i.deferUpdate();
   else await i.deferReply({ flags: EPHEMERAL });
 
-  if (action === 'home') return i.editReply(await menuView(count()));
+  if (action === 'home') return i.editReply(await hubView(i));
+  if (action === 'sport') return i.editReply(await menuView(count()));
+  if (action === 'casino') return i.editReply(ui.casino());
+  if (action === 'help') return i.editReply(ui.rules());
   if (action === 'league') return i.editReply(ui.matchList(a, await upcoming(a), count()));
   if (action === 'match') return i.editReply(ui.matchCard(await getMatch(i.values[0]), slips.get(key)));
   if (action === 'card') return i.editReply(ui.matchCard(await getMatch(a), slips.get(key)));
-  if (action === 'coupon') return i.editReply(ui.slip(slips.get(key) ?? []));
+  if (action === 'coupon') return i.editReply(await slipView(i));
   if (action === 'bets') return i.editReply(await betsView(i));
   if (action === 'profile' || action === 'balance') return i.editReply(await profileView(i));
   if (action === 'top') return i.editReply(await topView(i));
@@ -287,11 +319,11 @@ async function handle(i) {
   if (action === 'clear') { slips.delete(key); return i.editReply(ui.slip([])); }
   if (action === 'remove') {
     slips.set(key, (slips.get(key) ?? []).filter(l => `${l.match_id}|${l.pick}` !== i.values[0]));
-    return i.editReply(ui.slip(slips.get(key)));
+    return i.editReply(await slipView(i));
   }
   if (action === 'players') {
     let m = await getMatch(a);
-    if (new Date(m.commence_at) <= new Date()) return i.editReply({ content: 'Le match a déjà commencé.', embeds: [], components: [] });
+    if (new Date(m.commence_at) <= new Date()) return i.editReply({ content: 'Le match a déjà commencé.', embeds: [], components: [], attachments: [] });
     try {
       // "Décisif" a besoin des deux listes. Une seule demande à la fois par match.
       const load = async () => {
@@ -329,8 +361,8 @@ async function tick() {
       lastDay = day;
       await refreshOdds();
       await refreshLogos(); // ne télécharge que les logos manquants
-      const message = await menuView(0);
-      for (const channel of await getChannels()) await postOnce(channel, day, message);
+      // Un message neuf par salon : discord.js modifie l'objet à l'envoi
+      for (const channel of await getChannels()) await postOnce(channel, day, await menuView(0));
     }
     await updateResults(); // gratuit : vérifié toutes les 15 minutes
   } catch (e) {
@@ -342,8 +374,9 @@ async function tick() {
 
 async function start() {
   const commands = [
-    ['paris', 'Ouvrir le menu des paris'], ['ticket', 'Ton ticket en cours'], ['mesparis', 'Tes derniers paris'],
-    ['profil', 'Solde et statistiques'], ['classement', 'Top 10 du serveur'], ['credits', 'Crédits API restants (admins)'],
+    ['menu', 'Accueil Gamble Life'], ['paris', 'Les matchs et les cotes'], ['casino', 'Les jeux du casino'],
+    ['ticket', 'Ton ticket à valider'], ['mestickets', 'Tes tickets joués'], ['aide', 'Tickets et combinés, comment ça marche'],
+    ['profil', 'Ta fortune et tes statistiques'], ['classement', 'Les 10 plus grosses fortunes'], ['credits', 'Crédits API restants (admins)'],
   ].map(([name, description]) => {
     const command = new SlashCommandBuilder().setName(name).setDescription(description);
     if (name === 'profil') command.addUserOption(o => o.setName('joueur').setDescription('Voir le profil d\'un autre joueur'));
