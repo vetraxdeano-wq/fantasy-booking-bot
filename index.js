@@ -18,6 +18,15 @@ const slips = new Map(); // coupons en cours
 const pending = new Map(); // évite de payer deux fois si deux clics en même temps
 let creditsLeft = null;
 
+// CHANNEL_ID : un ou plusieurs salons, séparés par des virgules
+const CHANNEL_IDS = (process.env.CHANNEL_ID ?? '').split(',').map(id => id.trim()).filter(Boolean);
+async function getChannels() {
+  const found = await Promise.all(CHANNEL_IDS.map(id => bot.channels.fetch(id)
+    .catch(e => { console.error('Salon inaccessible', id, e.message); return null; })));
+  return found.filter(Boolean);
+}
+const send = (channel, msg) => channel.send(msg).catch(e => console.error('Envoi impossible', channel.id, e.message));
+
 const check = ({ data, error }) => { if (error) throw new Error(error.message); return data; };
 const iso = t => new Date(t).toISOString();
 
@@ -144,8 +153,10 @@ async function updateResults() {
     }
   }
   const done = check(await db.rpc('settle_bets'));
-  const channel = done.length && await bot.channels.fetch(process.env.CHANNEL_ID);
-  for (const b of done.filter(b => b.guild_id === channel?.guildId)) await channel.send(ui.result(b));
+  const channels = done.length ? await getChannels() : [];
+  for (const channel of channels) {
+    for (const b of done.filter(b => b.guild_id === channel.guildId)) await send(channel, ui.result(b));
+  }
 }
 
 // ---------- Données des écrans ----------
@@ -296,9 +307,10 @@ async function tick() {
       const refreshed = await refreshOdds();
       if (refreshed.length) {
         await refreshLogos();
-        const channel = await bot.channels.fetch(process.env.CHANNEL_ID);
-        for (const league of refreshed) await channel.send(ui.matchList(league, await upcoming(league)));
-        await channel.send(ui.menu());
+        for (const channel of await getChannels()) {
+          for (const league of refreshed) await send(channel, ui.matchList(league, await upcoming(league)));
+          await send(channel, ui.menu());
+        }
       }
     }
     await updateResults(); // gratuit : vérifié toutes les 15 minutes
@@ -314,8 +326,10 @@ async function start() {
     ['paris', 'Ouvrir le menu des paris'], ['coupon', 'Ton coupon en cours'], ['mesparis', 'Tes derniers paris'],
     ['solde', 'Tes jetons'], ['classement', 'Top 10 du serveur'], ['credits', 'Crédits API restants'],
   ].map(([name, description]) => new SlashCommandBuilder().setName(name).setDescription(description));
-  const channel = await bot.channels.fetch(process.env.CHANNEL_ID);
-  await channel.guild.commands.set(commands);
+  // Commandes installées sur tous les serveurs, y compris ceux rejoints plus tard
+  const register = guild => guild.commands.set(commands).catch(e => console.error('Commandes', guild.name, e.message));
+  bot.on(Events.GuildCreate, register);
+  await Promise.all(bot.guilds.cache.map(register));
   await oddsApi('soccer_epl/events').catch(e => console.error(e.message)); // gratuit, donne le solde de crédits
   await refreshLogos();
   console.log(`Connecté : ${bot.user.tag}`);
@@ -325,9 +339,8 @@ async function start() {
 
 if (require.main === module) {
   bot.once(Events.ClientReady, () => start().catch(console.error));
+  // Petit serveur web pour Render gratuit
+  require('http').createServer((req, res) => res.end('ok')).listen(process.env.PORT || 3000);
   bot.login(process.env.DISCORD_TOKEN);
 }
 module.exports = { handle, updateResults, refreshOdds, bot };
-
-require('http').createServer((req, res) => res.end('ok')).listen(process.env.PORT || 3000);
-bot.login(process.env.DISCORD_TOKEN);
