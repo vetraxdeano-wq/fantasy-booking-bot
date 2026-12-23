@@ -8,6 +8,7 @@ const espn = require('./espn');
 const { loadLogos } = require('./logos');
 const ui = require('./ui');
 const casino = require('./casino');
+const { announce } = require('./social');
 
 const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY);
 const bot = new Client({ intents: [GatewayIntentBits.Guilds] });
@@ -210,7 +211,8 @@ async function profileView(i, user = i.user) {
   const wallet = await walletOf(i, user.id);
   const bets = check(await db.from('bets').select('*, legs(match_id)')
     .match({ guild_id: i.guildId, user_id: user.id }).order('id', { ascending: false }));
-  return ui.profile(user, wallet, bets);
+  const stats = check(await db.rpc('player_stats', { p_guild: i.guildId, p_user: user.id }));
+  return ui.profile(user, wallet, bets, stats);
 }
 async function betsView(i) {
   const query = () => db.from('bets').select('*, legs(pick, odds, matches(home, away))')
@@ -225,6 +227,17 @@ const slipView = async i => {
 };
 const hubView = async i => ui.hub(await walletOf(i));
 const topView = async i => ui.ranking((await fortunes(i.guildId)).slice(0, 10));
+
+// ---------- Virements ----------
+async function send_money(i) {
+  const user = i.options.getUser('joueur');
+  const amount = Math.round(i.options.getNumber('montant') * 100) / 100;
+  if (user.bot) return text('⚠️ Les bots n\'ont pas de portefeuille.');
+  const { data, error } = await db.rpc('transfer', { p_guild: i.guildId, p_from: i.user.id, p_to: user.id, p_amount: amount });
+  if (error) return text(`⚠️ ${error.message}`);
+  await announce(i, `💸 <@${i.user.id}> envoie **${ui.money(amount)}** à <@${user.id}>`, [user.id]);
+  return text(`✅ Envoyé. Il te reste **${ui.money(data)}**.`);
+}
 
 // ---------- Admin (tests) ----------
 const isAdmin = i => i.memberPermissions?.has(PermissionFlagsBits.Administrator);
@@ -289,7 +302,9 @@ async function bet(i, key, stake) {
     return i.followUp({ content: `⚠️ ${error.message}`, flags: EPHEMERAL });
   }
   const saved = check(await db.from('bets').select('total_odds').eq('id', data).single());
-  return i.editReply(ui.placed(data, stake, saved.total_odds, (await walletOf(i)).cash));
+  await i.editReply(ui.placed(data, stake, saved.total_odds, (await walletOf(i)).cash));
+  const lines = legs.map(l => `-# ${l.match} : ${l.label}`).join('\n');
+  await announce(i, `🎫 <@${i.user.id}> mise **${ui.money(stake)}** à la cote **${Number(saved.total_odds).toFixed(2)}**\n${lines}`.slice(0, 1900));
 }
 
 async function handle(i) {
@@ -307,12 +322,15 @@ async function handle(i) {
       mestickets: () => betsView(i),
       profil: () => profileView(i, i.options.getUser('joueur') ?? i.user),
       classement: () => topView(i),
+      envoyer: () => send_money(i),
+      peche: async () => { await casino.play(i, db, walletOf, 'fish'); },
       give: () => give(i),
       reset: () => askReset(i),
       credits: () => ({ content: !i.memberPermissions?.has(PermissionFlagsBits.Administrator) ? '⛔ Réservé aux admins.'
         : creditsLeft === null ? 'Pas encore connu.' : `Crédits Odds API restants : **${creditsLeft}** / 500` }),
     };
-    return i.editReply(await screens[i.commandName]());
+    const screen = await screens[i.commandName]();
+    return screen && i.editReply(screen);
   }
 
   if (i.isModalSubmit()) {
@@ -344,6 +362,7 @@ async function handle(i) {
   if (action === 'home') return i.editReply(await hubView(i));
   if (action === 'sport') return i.editReply(await menuView(count()));
   if (action === 'casino') return i.editReply(ui.casino());
+  if (action === 'fish') return casino.play(i, db, walletOf, 'fish', a);
   if (['bj', 'slot', 'heist', 'asc'].includes(action)) return casino.play(i, db, walletOf, action, a, b);
   if (action === 'help') return i.editReply(ui.rules());
   if (action === 'league') return i.editReply(ui.matchList(a, await upcoming(a), count()));
@@ -417,10 +436,15 @@ async function start() {
     ['menu', 'Accueil Gamble Life'], ['paris', 'Les matchs et les cotes'], ['casino', 'Les jeux du casino'],
     ['ticket', 'Ton ticket à valider'], ['mestickets', 'Tes tickets joués'], ['aide', 'Tickets et combinés, comment ça marche'],
     ['profil', 'Ta fortune et tes statistiques'], ['classement', 'Les 10 plus grosses fortunes'], ['credits', 'Crédits API restants (admins)'],
+    ['envoyer', 'Donner de l\'argent à un joueur'], ['peche', 'Ta pêche du jour (argent gratuit)'],
     ['give', 'Ajouter de l\'argent (admins)'], ['reset', 'Remettre un joueur à zéro (admins)'],
   ].map(([name, description]) => {
     const command = new SlashCommandBuilder().setName(name).setDescription(description);
     if (name === 'profil') command.addUserOption(o => o.setName('joueur').setDescription('Voir le profil d\'un autre joueur'));
+    if (name === 'envoyer') {
+      command.addUserOption(o => o.setName('joueur').setDescription('À qui ?').setRequired(true));
+      command.addNumberOption(o => o.setName('montant').setDescription('Montant en €').setRequired(true).setMinValue(1));
+    }
     if (name === 'give') command.addNumberOption(o => o.setName('montant').setDescription('Montant en €').setRequired(true).setMinValue(1));
     if (name === 'give' || name === 'reset') command.addUserOption(o => o.setName('joueur').setDescription('Toi par défaut'));
     if (['credits', 'give', 'reset'].includes(name)) command.setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
