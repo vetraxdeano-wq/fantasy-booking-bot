@@ -1,7 +1,15 @@
 // Jeux du casino : Blackjack et machine à sous
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } = require('discord.js');
+const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, AttachmentBuilder } = require('discord.js');
 const { money } = require('./ui');
 const braquage = require('./braquage');
+const visuels = require('./visuels');
+const ascension = require('./ascension');
+
+const withImage = (view, buffer) => {
+  view.files = [new AttachmentBuilder(buffer, { name: 'jeu.png' })];
+  view.embeds[0].setImage('attachment://jeu.png');
+  return view;
+};
 
 const STAKES = [1, 5, 10, 50]; // mises rapides, « Autre mise » pour le reste
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -26,7 +34,7 @@ const warn = (i, content) => i.followUp({ content: `⚠️ ${content}`, flags: M
 
 // ---------- Machine à sous ----------
 // [symbole, poids sur 20, gain pour 3 identiques]
-const REEL = [['🍒', 7, 4], ['🍋', 6, 6], ['🔔', 4, 12], ['⭐', 2, 45], ['💎', 1, 200]];
+const REEL = [['🍒', 7, 3], ['🍋', 6, 5], ['🔔', 4, 12], ['⭐', 2, 40], ['💎', 1, 150]];
 const draw = () => {
   let n = Math.random() * 20;
   return REEL.find(([, w]) => (n -= w) < 0)[0];
@@ -35,16 +43,15 @@ const multiplier = r => r[0] === r[1] && r[1] === r[2] ? REEL.find(s => s[0] ===
   : r.filter(s => s === '🍒').length === 2 ? 1.5 : 0;
 const gauges = new Map(); // { n: tours payés, min: plus petite mise du cycle }
 const spinning = new Set();
-const bar = n => '🟨'.repeat(n) + '⬛'.repeat(9 - n);
-const reels = r => `# ┃ ${r.join(' ┃ ')} ┃`;
 const PAYTABLE = REEL.map(([s, , x]) => `${s}${s}${s} ×${x}`).join(' · ') + ' · 🍒🍒 ×1,5';
 
 function slotHome(key, cash) {
   const g = gauges.get(key) ?? { n: 0 };
   const rows = g.n === 9 ? [[btn('slot:free', '🎁 Tour gratuit', ButtonStyle.Success), back()]]
     : [stakeRow('slot', 'slot:spin', cash), [back()]];
-  return screen('🎰 Gamble Slots', `${reels(['❔', '❔', '❔'])}\n${PAYTABLE}\n\nJauge ${bar(g.n)}\n`
-    + `-# 9 tours payés = 1 tour gratuit (à ta plus petite mise de la série).\nSolde : **${money(cash)}**`, rows);
+  return withImage(screen('🎰 Gamble Slots', `${PAYTABLE}\n`
+    + `-# 9 tours payés = 1 tour gratuit (à ta plus petite mise de la série).\nSolde : **${money(cash)}**`, rows),
+  visuels.slots(['💎', '💎', '💎'], { gauge: g.n }));
 }
 
 async function spin(i, db, key, cash, choice) {
@@ -61,17 +68,18 @@ async function spin(i, db, key, cash, choice) {
     const balance = await move(db, i, free ? 0 : stake, Math.round(stake * x * 100) / 100);
     gauges.set(key, free ? { n: 0, min: Infinity } : { n: g.n + 1, min: Math.min(g.min, stake) });
     for (let k = 0; k < 3; k++) {
-      await i.editReply(screen('🎰 Ça tourne…', reels(r.map((s, n) => n < k ? s : '🌀')), []));
-      await sleep(600);
+      await i.editReply(withImage(screen('🎰 Ça tourne…', `Mise : ${money(stake)}`, []),
+        visuels.slots(r.map((s, n) => n < k ? s : null), { gauge: g.n, banner: k === 2 && r[0] === r[1] ? 'ET LE DERNIER…' : 'ÇA TOURNE…' })));
+      await sleep(k === 2 && r[0] === r[1] ? 1500 : 600);
     }
     const n = gauges.get(key).n;
     const next = n === 9 ? btn('slot:free', '🎁 Tour gratuit', ButtonStyle.Success)
       : valid(stake, balance) ? btn(`slot:spin:${stake}`, `🔁 Rejouer ${money(stake)}`, ButtonStyle.Success) : null;
     const gain = stake * x;
-    const head = x >= 45 ? '💥 JACKPOT !' : x > 1 ? '🤑 Gagné !' : '💨 Perdu';
-    await i.editReply(screen(head, `${reels(r)}\n${x ? `## +${money(gain)} (×${x})` : 'Rien cette fois.'}\n`
-      + `Jauge ${bar(n)}\nSolde : **${money(balance)}**`,
-      [[next, btn('slot', 'Changer la mise'), back()].filter(Boolean)], x ? 0x2bb673 : 0x8b2942));
+    const head = x >= 40 ? '💥 JACKPOT !' : x > 1 ? '🤑 Gagné !' : '💨 Perdu';
+    await i.editReply(withImage(screen(head, `${x ? `## +${money(gain)} (×${x})` : 'Rien cette fois.'}\nSolde : **${money(balance)}**`,
+      [[next, btn('slot', 'Changer la mise'), back()].filter(Boolean)], x ? 0x2bb673 : 0x8b2942),
+    visuels.slots(r, { gauge: n, win: x > 1, lost: !x, banner: x ? `+${money(gain)}` : 'PERDU' })));
   } finally {
     spinning.delete(key);
   }
@@ -87,51 +95,67 @@ const total = hand => {
   if (t <= 11 && hand.some(c => c.r === 'A')) t += 10;
   return t;
 };
-const show = hand => hand.map(c => `\`${c.r}\`${c.s}`).join('  ');
 const natural = hand => hand.length === 2 && total(hand) === 21;
 
-function table(g, done, result = '', rows = [], color) {
-  const dealer = done ? `${show(g.dealer)}  → **${total(g.dealer)}**` : `${show([g.dealer[0]])}  🂠`;
-  return screen(`🃏 Blackjack · mise ${money(g.stake)}`,
-    `**Croupier**\n## ${dealer}\n**Toi**\n## ${show(g.player)}  → **${total(g.player)}**\n${result}`, rows, color);
+const soft = hand => hand.some(c => c.r === 'A') && total(hand) - hand.reduce((s, c) => s + (c.r === 'A' ? 1 : Math.min(10, Number(c.r) || 10)), 0) === 10;
+
+function table(g, done, result = '', rows = [], color, banner, win, lost) {
+  return withImage(screen(`🃏 Blackjack · mise ${money(g.stake)}`, result || null, rows, color),
+    visuels.table(g.player, g.dealer, { done, me: total(g.player), them: total(g.dealer), banner, win, lost }));
 }
-const live = g => {
+const live = (g, cash = 0) => {
   const tag = `${g.id}-${g.player.length}`; // ignore les doubles clics
-  return table(g, false, '', [[btn(`bj:hit:${tag}`, 'Tirer', ButtonStyle.Primary), btn(`bj:stand:${tag}`, 'Rester', ButtonStyle.Success)]]);
+  const buttons = [btn(`bj:hit:${tag}`, 'Tirer', ButtonStyle.Primary), btn(`bj:stand:${tag}`, 'Rester', ButtonStyle.Success)];
+  if (g.player.length === 2 && cash >= g.stake) buttons.push(btn(`bj:double:${tag}`, `💥 Doubler (+${money(g.stake)})`, ButtonStyle.Danger));
+  return table(g, false, '', [buttons]);
 };
 
 async function finish(i, db, key, g) {
   games.delete(key);
   const me = total(g.player);
-  if (me <= 21 && !natural(g.player) && !natural(g.dealer)) while (total(g.dealer) < 17) g.dealer.push(card());
+  if (me <= 21 && !natural(g.player) && !natural(g.dealer)) while (total(g.dealer) < 17 || (total(g.dealer) === 17 && soft(g.dealer))) g.dealer.push(card());
   const d = total(g.dealer);
   let x, text;
   if (natural(g.player) || natural(g.dealer)) {
-    [x, text] = natural(g.player) && natural(g.dealer) ? [1, 'Égalité'] : natural(g.player) ? [2.5, 'BLACKJACK !'] : [0, 'Blackjack du croupier'];
+    [x, text] = natural(g.player) && natural(g.dealer) ? [1, 'Égalité'] : natural(g.player) ? [2.2, 'BLACKJACK !'] : [0, 'Blackjack du croupier'];
   } else if (me > 21) [x, text] = [0, 'Tu sautes'];
   else if (d > 21 || me > d) [x, text] = [2, 'Gagné'];
   else [x, text] = me === d ? [1, 'Égalité'] : [0, 'Perdu'];
   const balance = await move(db, i, 0, g.stake * x);
-  const again = valid(g.stake, balance) ? [btn(`bj:start:${g.stake}`, `🔁 Rejouer ${money(g.stake)}`, ButtonStyle.Success)] : [];
+  const base = g.base ?? g.stake;
+  const again = valid(base, balance) ? [btn(`bj:start:${base}`, `🔁 Rejouer ${money(base)}`, ButtonStyle.Success)] : [];
   const net = g.stake * (x - 1);
   return i.editReply(table(g, true, `### ${text} : ${net > 0 ? '+' : ''}${money(net)}\nSolde : **${money(balance)}**`,
-    [[...again, btn('bj', 'Changer la mise'), back()]], x > 1 ? 0x2bb673 : x === 1 ? 0x1b1033 : 0x8b2942));
+    [[...again, btn('bj', 'Changer la mise'), back()]], x > 1 ? 0x2bb673 : x === 1 ? 0x1b1033 : 0x8b2942, `${text.toUpperCase()}${net ? ` ${net > 0 ? '+' : ''}${money(net)}` : ''}`, x > 1, x === 0));
 }
 
 async function blackjack(i, db, key, cash, move_, arg) {
   const g = games.get(key);
   if (g) {
     if (!g.player) return; // distribution en cours
-    if (arg !== `${g.id}-${g.player.length}`) return i.editReply(live(g));
+    if (g.busy) return;
+    if (arg !== `${g.id}-${g.player.length}`) return i.editReply(live(g, cash));
+    if (move_ === 'double' && g.player.length === 2 && cash >= g.stake) {
+      g.busy = true;
+      try {
+        await move(db, i, g.stake, 0);
+      } finally {
+        g.busy = false;
+      }
+      g.base = g.stake;
+      g.stake *= 2;
+      g.player.push(card());
+      return finish(i, db, key, g);
+    }
     if (move_ === 'hit') {
       g.player.push(card());
-      return total(g.player) < 21 ? i.editReply(live(g)) : finish(i, db, key, g);
+      return total(g.player) < 21 ? i.editReply(live(g, cash)) : finish(i, db, key, g);
     }
     return finish(i, db, key, g);
   }
   const stake = Number(arg);
   if (move_ !== 'start' || !valid(stake, cash)) {
-    return i.editReply(screen('🃏 Blackjack', `Approche 21 sans dépasser. Blackjack payé 3 pour 2, le croupier s'arrête à 17.\nSolde : **${money(cash)}**`,
+    return i.editReply(screen('🃏 Blackjack', `Approche 21 sans dépasser. Blackjack payé 6 pour 5, le croupier tire sur un 17 avec As.\nSolde : **${money(cash)}**`,
       [stakeRow('bj', 'bj:start', cash), [back()]]));
   }
   games.set(key, {}); // réserve la place avant le débit
@@ -143,7 +167,7 @@ async function blackjack(i, db, key, cash, move_, arg) {
   }
   const game = { id: Date.now(), stake, player: [card(), card()], dealer: [card(), card()] };
   games.set(key, game);
-  return natural(game.player) || natural(game.dealer) ? finish(i, db, key, game) : i.editReply(live(game));
+  return natural(game.player) || natural(game.dealer) ? finish(i, db, key, game) : i.editReply(live(game, cash - stake));
 }
 
 async function play(i, db, walletOf, game, action, arg) {
@@ -151,6 +175,7 @@ async function play(i, db, walletOf, game, action, arg) {
   try {
     const { cash } = await walletOf(i);
     if (game === 'heist') return await braquage.play({ i, db, key, cash, action, arg: String(arg), move, btn, screen, stakeRow, valid });
+    if (game === 'asc') return await ascension.play({ i, db, key, cash, action, arg: String(arg), btn, screen });
     if (game === 'bj') return await blackjack(i, db, key, cash, action, arg);
     if (action) return await spin(i, db, key, cash, action === 'free' ? 'free' : arg);
     return await i.editReply(slotHome(key, cash));
@@ -160,6 +185,6 @@ async function play(i, db, walletOf, game, action, arg) {
   }
 }
 
-const reset = key => { games.delete(key); gauges.delete(key); braquage.reset(key); };
+const reset = key => { games.delete(key); gauges.delete(key); braquage.reset(key); ascension.reset(key); };
 
 module.exports = { play, reset };
