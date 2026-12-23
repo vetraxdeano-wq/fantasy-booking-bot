@@ -5,7 +5,9 @@
   "scripts": { "start": "node index.js" },
   "engines": { "node": ">=20" },
   "dependencies": {
+    "@napi-rs/canvas": "^0.1",
     "@supabase/supabase-js": "^2",
+    "dejavu-fonts-ttf": "^2.37.3",
     "discord.js": "^14",
     "dotenv": "^16"
   }
