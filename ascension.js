@@ -2,6 +2,7 @@
 const { AttachmentBuilder, ButtonStyle } = require('discord.js');
 const { money } = require('./ui');
 const { tower } = require('./visuels');
+const { record: log } = require('./social');
 
 const TICKET = 10; // prix fixe : sinon on viserait le jackpot avec 1 €
 // [portes, portes sûres, gain à la sortie] de chaque étage
@@ -64,6 +65,7 @@ async function play({ i, db, key, cash, action, arg, btn, screen }) {
     try {
       if (action === 'cash' && g.n) {
         const balance = check(await db.rpc('casino_move', { p_guild: i.guildId, p_user: i.user.id, p_stake: 0, p_payout: prize(g.n) }));
+        await log(db, i, 'asc', TICKET, prize(g.n));
         const next = g.n + 1;
         return await over('💰 Tu redescends les poches pleines', `## +${money(prize(g.n))}\nL'étage ${next} valait ${money(prize(next))}.\nSolde : **${money(balance)}**`,
           0x2bb673, { done: g.n, pot: g.pot });
@@ -75,6 +77,7 @@ async function play({ i, db, key, cash, action, arg, btn, screen }) {
       const reveal = { floor: g.n, door, safe };
       if (!safe.has(door)) {
         await record(g);
+        await log(db, i, 'asc', TICKET, 0);
         if (g.n >= 6) await shout(i, `💀 ${who} chute à l'étage ${g.n + 1} de l'Ascension avec **${money(prize(g.n))}** en poche.`);
         return await over('💀 Piégé !', `La porte ${door + 1} cachait le vide. Tu perds tout${g.n ? `, dont les ${money(prize(g.n))} en poche` : ''}.`,
           0x8b2942, { done: g.n, pot: g.pot, reveal, lost: true });
@@ -83,6 +86,7 @@ async function play({ i, db, key, cash, action, arg, btn, screen }) {
       await record(g);
       if (g.n === TOP) {
         const jackpot = Number(check(await db.rpc('ascension_summit', { p_guild: i.guildId, p_user: i.user.id, p_gain: prize(TOP) })));
+        await log(db, i, 'asc', TICKET, prize(TOP) + jackpot);
         await shout(i, `# 👑 SOMMET ATTEINT 👑\n${who} a vaincu l'Ascension et rafle **${money(prize(TOP) + jackpot)}** !`);
         return await over('👑 TU ES AU SOMMET', `## +${money(prize(TOP) + jackpot)}\ndont ${money(jackpot)} de jackpot. Ton nom entre au panthéon.`,
           0xf2c14e, { done: TOP, pot: 0, reveal });
