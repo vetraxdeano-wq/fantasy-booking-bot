@@ -43,7 +43,7 @@ function withRoom(view, opened, lost) {
   return view;
 }
 
-async function play({ i, db, key, cash, action, arg, move, btn, screen, stakeRow, valid }) {
+async function play({ i, db, key, cash, action, arg, move, record, btn, screen, stakeRow, valid }) {
   const back = () => btn('casino', '↩️ Casino');
   const live = g => {
     const tag = `${g.id}-${g.n}`; // ignore les doubles clics
@@ -56,6 +56,7 @@ async function play({ i, db, key, cash, action, arg, move, btn, screen, stakeRow
     games.delete(key);
     const won = lost ? 0 : gain(g, g.n);
     const balance = await move(db, i, 0, won);
+    await record(db, i, 'heist', g.stake, won);
     const again = valid(g.stake, balance) ? [btn(`heist:start:${g.stake}`, `🔁 Rejouer ${money(g.stake)}`, ButtonStyle.Success)] : [];
     const title = lost ? '🚨 ARRÊTÉ !' : g.n === 9 ? '👑 CASSE DU SIÈCLE !' : '💰 Évasion réussie';
     const detail = lost ? `Le butin s'envole, et ta mise de ${money(g.stake)} avec.`
