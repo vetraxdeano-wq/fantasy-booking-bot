@@ -25,13 +25,20 @@ function headline(who, game, stake, payout) {
   }
 }
 
-async function record(db, i, game, stake, payout) {
+// Message court pour toutes les autres parties
+function summary(who, game, stake, payout) {
+  const net = Math.round((payout - stake) * 100) / 100;
+  const result = net > 0 ? `gagne **+${money(net)}**` : net < 0 ? `perd **${money(-net)}**` : 'récupère sa mise';
+  return `🎲 ${who} a joué ${NAMES[game]} (${stake ? `mise ${money(stake)}` : 'tour gratuit'}) et ${result}.`;
+}
+
+// quiet : le jeu a déjà fait sa propre annonce
+async function record(db, i, game, stake, payout, quiet = false) {
   const { error } = await db.from('history').insert({ guild_id: i.guildId, user_id: i.user.id, game, stake, payout });
   if (error) console.error('history', error.message);
-  // L'Ascension annonce déjà ses chutes et son sommet
-  if (game === 'asc' && (payout === 0 || payout >= 20000)) return;
-  const text = headline(`<@${i.user.id}>`, game, stake, payout);
-  if (text) await announce(i, text);
+  if (quiet) return;
+  const who = `<@${i.user.id}>`;
+  await announce(i, headline(who, game, stake, payout) ?? summary(who, game, stake, payout));
 }
 
 module.exports = { record, announce };
