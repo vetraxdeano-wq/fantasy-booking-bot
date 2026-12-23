@@ -7,6 +7,7 @@ const { createClient } = require('@supabase/supabase-js');
 const espn = require('./espn');
 const { loadLogos } = require('./logos');
 const ui = require('./ui');
+const casino = require('./casino');
 
 const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY);
 const bot = new Client({ intents: [GatewayIntentBits.Guilds] });
@@ -293,7 +294,7 @@ async function handle(i) {
   const [action, a, b] = i.customId.split(':');
 
   if (action === 'custom') {
-    const input = new TextInputBuilder().setCustomId('amount').setLabel('Mise en jetons').setStyle(TextInputStyle.Short);
+    const input = new TextInputBuilder().setCustomId('amount').setLabel('Mise en €').setStyle(TextInputStyle.Short);
     return i.showModal(new ModalBuilder().setCustomId('modal').setTitle('Ta mise')
       .addComponents(new ActionRowBuilder().addComponents(input)));
   }
@@ -305,6 +306,7 @@ async function handle(i) {
   if (action === 'home') return i.editReply(await hubView(i));
   if (action === 'sport') return i.editReply(await menuView(count()));
   if (action === 'casino') return i.editReply(ui.casino());
+  if (action === 'bj' || action === 'slot') return casino.play(i, db, walletOf, action, a, b);
   if (action === 'help') return i.editReply(ui.rules());
   if (action === 'league') return i.editReply(ui.matchList(a, await upcoming(a), count()));
   if (action === 'match') return i.editReply(ui.matchCard(await getMatch(i.values[0]), slips.get(key)));
