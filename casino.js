@@ -36,7 +36,7 @@ const warn = (i, content) => i.followUp({ content: `⚠️ ${content}`, flags: M
 
 // ---------- Machine à sous ----------
 // [symbole, poids sur 20, gain pour 3 identiques]
-const REEL = [['🍒', 7, 3], ['🍋', 6, 5], ['🔔', 4, 12], ['⭐', 2, 40], ['💎', 1, 150]];
+const REEL = [['🍒', 7, 3], ['🍋', 6, 4], ['🔔', 4, 10], ['⭐', 2, 30], ['💎', 1, 100]];
 const draw = () => {
   let n = Math.random() * 20;
   return REEL.find(([, w]) => (n -= w) < 0)[0];
@@ -79,7 +79,7 @@ async function spin(i, db, key, cash, choice) {
     const next = n === 9 ? btn('slot:free', '🎁 Tour gratuit', ButtonStyle.Success)
       : valid(stake, balance) ? btn(`slot:spin:${stake}`, `🔁 Rejouer ${money(stake)}`, ButtonStyle.Success) : null;
     const gain = stake * x;
-    const head = x >= 40 ? '💥 JACKPOT !' : x > 1 ? '🤑 Gagné !' : '💨 Perdu';
+    const head = x >= 30 ? '💥 JACKPOT !' : x > 1 ? '🤑 Gagné !' : '💨 Perdu';
     await i.editReply(withImage(screen(head, `${x ? `## +${money(gain)} (×${x})` : 'Rien cette fois.'}\nSolde : **${money(balance)}**`,
       [[next, btn('slot', 'Changer la mise'), back()].filter(Boolean)], x ? 0x2bb673 : 0x8b2942),
     visuels.slots(r, { gauge: n, win: x > 1, lost: !x, banner: x ? `+${money(gain)}` : 'PERDU' })));
@@ -120,15 +120,16 @@ async function finish(i, db, key, g) {
   const d = total(g.dealer);
   let x, text;
   if (natural(g.player) || natural(g.dealer)) {
-    [x, text] = natural(g.player) && natural(g.dealer) ? [1, 'Égalité'] : natural(g.player) ? [2.2, 'BLACKJACK !'] : [0, 'Blackjack du croupier'];
+    [x, text] = natural(g.player) && natural(g.dealer) ? [1, 'Égalité'] : natural(g.player) ? [2.1, 'BLACKJACK !'] : [0, 'Blackjack du croupier'];
   } else if (me > 21) [x, text] = [0, 'Tu sautes'];
-  else if (d > 21 || me > d) [x, text] = [2, 'Gagné'];
+  else if (d > 21 || me > d) [x, text] = [1.9, 'Gagné'];
   else [x, text] = me === d ? [1, 'Égalité'] : [0, 'Perdu'];
-  const balance = await move(db, i, 0, g.stake * x);
-  await record(db, i, 'bj', g.stake, g.stake * x);
+  const payout = Math.round(g.stake * x * 100) / 100;
+  const balance = await move(db, i, 0, payout);
+  await record(db, i, 'bj', g.stake, payout);
   const base = g.base ?? g.stake;
   const again = valid(base, balance) ? [btn(`bj:start:${base}`, `🔁 Rejouer ${money(base)}`, ButtonStyle.Success)] : [];
-  const net = g.stake * (x - 1);
+  const net = Math.round((payout - g.stake) * 100) / 100;
   return i.editReply(table(g, true, `### ${text} : ${net > 0 ? '+' : ''}${money(net)}\nSolde : **${money(balance)}**`,
     [[...again, btn('bj', 'Changer la mise'), back()]], x > 1 ? 0x2bb673 : x === 1 ? 0x1b1033 : 0x8b2942, `${text.toUpperCase()}${net ? ` ${net > 0 ? '+' : ''}${money(net)}` : ''}`, x > 1, x === 0));
 }
@@ -159,7 +160,7 @@ async function blackjack(i, db, key, cash, move_, arg) {
   }
   const stake = Number(arg);
   if (move_ !== 'start' || !valid(stake, cash)) {
-    return i.editReply(screen('🃏 Blackjack', `Approche 21 sans dépasser. Blackjack payé 6 pour 5, le croupier tire sur un 17 avec As.\nSolde : **${money(cash)}**`,
+    return i.editReply(screen('🃏 Blackjack', `Approche 21 sans dépasser. Victoire payée 0,9 pour 1, blackjack 1,1 pour 1, le croupier tire sur un 17 avec As.\nSolde : **${money(cash)}**`,
       [stakeRow('bj', 'bj:start', cash), [back()]]));
   }
   games.set(key, {}); // réserve la place avant le débit
