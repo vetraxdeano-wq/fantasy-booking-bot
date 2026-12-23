@@ -344,7 +344,7 @@ async function handle(i) {
   if (action === 'home') return i.editReply(await hubView(i));
   if (action === 'sport') return i.editReply(await menuView(count()));
   if (action === 'casino') return i.editReply(ui.casino());
-  if (['bj', 'slot', 'heist'].includes(action)) return casino.play(i, db, walletOf, action, a, b);
+  if (['bj', 'slot', 'heist', 'asc'].includes(action)) return casino.play(i, db, walletOf, action, a, b);
   if (action === 'help') return i.editReply(ui.rules());
   if (action === 'league') return i.editReply(ui.matchList(a, await upcoming(a), count()));
   if (action === 'match') return i.editReply(ui.matchCard(await getMatch(i.values[0]), slips.get(key)));
